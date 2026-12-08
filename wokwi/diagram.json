@@ -14,26 +14,55 @@
       "type": "board-ssd1306",
       "id": "oled1",
       "top": -120,
-      "left": 100,
+      "left": 50,
       "attrs": { "i2cAddress": "0x3c" }
     },
     {
       "type": "wokwi-dht22",
       "id": "dht1",
       "top": -50,
-      "left": -100,
+      "left": 200,
       "attrs": {}
+    },
+    {
+      "type": "wokwi-buzzer",
+      "id": "bz1",
+      "top": 50,
+      "left": 220,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-led",
+      "id": "led1",
+      "top": 100,
+      "left": 240,
+      "attrs": { "color": "red" }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "btn1",
+      "top": 150,
+      "left": 200,
+      "attrs": { "color": "blue" }
     }
   ],
   "connections": [
-    ["esp:TX", "$serialMonitor:RX", "", []],
-    ["esp:RX", "$serialMonitor:TX", "", []],
-    ["oled1:GND", "esp:GND.1", "black", ["v20", "h-40"]],
-    ["oled1:VCC", "esp:3V3", "red", ["v30", "h-30"]],
-    ["oled1:SCL", "esp:22", "green", ["v40", "h-20"]],
-    ["oled1:SDA", "esp:21", "blue", ["v50", "h-10"]],
-    ["dht1:VCC", "esp:3V3", "red", ["v-20", "h60"]],
-    ["dht1:SDA", "esp:4", "green", ["v-10", "h70"]],
-    ["dht1:GND", "esp:GND.2", "black", ["v0", "h80"]]
+    ["esp:21", "oled1:SDA", "blue",   ["v-10", "h20"]],
+    ["esp:22", "oled1:SCL", "green",  ["v-20", "h30"]],
+    ["esp:3V3", "oled1:VCC", "red",   ["v-30", "h40"]],
+    ["esp:GND.1", "oled1:GND", "black", ["v-40", "h50"]],
+
+    ["esp:4",   "dht1:SDA", "orange",  ["h30"]],
+    ["esp:3V3", "dht1:VCC", "red",     ["v-10", "h60"]],
+    ["esp:GND.1", "dht1:GND", "black", ["v-50", "h60"]],
+
+    ["esp:25", "bz1:1", "purple", ["h40"]],
+    ["esp:GND.2", "bz1:2", "black", ["h50"]],
+
+    ["esp:26", "led1:A", "yellow", ["h60"]],
+    ["esp:GND.2", "led1:C", "black", ["h70"]],
+
+    ["esp:27", "btn1:1.l", "cyan",   ["h80"]],
+    ["esp:GND.2", "btn1:2.l", "black", ["h90"]]
   ]
 }
