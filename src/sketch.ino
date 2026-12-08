@@ -2,6 +2,8 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include <DHT.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
 #include <math.h>
 
 #define SCREEN_WIDTH    128
@@ -15,6 +17,12 @@
 #define LED_PIN         26
 #define BUTTON_PIN      27
 
+const char* WIFI_SSID     = "Wokwi-GUEST";
+const char* WIFI_PASSWORD = "";
+
+const char* THINGSPEAK_API_KEY = "IDE_IRD_A_KULCSOT";
+const char* THINGSPEAK_URL     = "http://api.thingspeak.com/update";
+
 #define TEMP_ALERT_HIGH   30.0
 #define TEMP_ALERT_LOW    10.0
 #define HUM_ALERT_HIGH    80.0
@@ -25,15 +33,16 @@
 #define CLOCK_INTERVAL      1000
 #define DEBOUNCE_DELAY      250
 
-Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
-DHT dht(DHTPIN, DHTTYPE);
+#define MAX_LOG_ENTRIES 20
 
-float currentTemp = 0.0;
-float currentHum = 0.0;
-float currentHeatIndex = 0.0;
-bool alertActive = false;
-String alertMessage = "";
-bool firstReading = true;
+struct SensorLog {
+  float temp;
+  float hum;
+  float heatIndex;
+  int hour;
+  int minute;
+  int second;
+};
 
 enum ComfortZone {
   COMFORT_OK,
@@ -44,7 +53,24 @@ enum ComfortZone {
   COMFORT_DANGER
 };
 
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+DHT dht(DHTPIN, DHTTYPE);
+
+float currentTemp = 0.0;
+float currentHum = 0.0;
+float currentHeatIndex = 0.0;
 ComfortZone currentComfort = COMFORT_OK;
+bool alertActive = false;
+String alertMessage = "";
+
+SensorLog sensorLog[MAX_LOG_ENTRIES];
+int logCount = 0;
+int logIndex = 0;
+
+float tempMin = 999.0, tempMax = -999.0, tempSum = 0.0;
+float humMin = 999.0, humMax = -999.0, humSum = 0.0;
+float hiMin = 999.0, hiMax = -999.0, hiSum = 0.0;
+int measurementCount = 0;
 
 int clockHour = 14;
 int clockMinute = 30;
@@ -54,11 +80,36 @@ int clockMonth = 12;
 int clockYear = 2026;
 
 int displayMode = 0;
-#define NUM_DISPLAY_MODES 3
+#define NUM_DISPLAY_MODES 5
 
 unsigned long lastButtonPress = 0;
 unsigned long lastSensorRead = 0;
 unsigned long lastClockUpdate = 0;
+
+int thingSpeakSendCount = 0;
+bool wifiConnected = false;
+bool firstReading = true;
+
+void connectWiFi() {
+  Serial.print("[WiFi] Csatlakozas...");
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  int attempts = 0;
+  while (WiFi.status() != WL_CONNECTED && attempts < 20) {
+    delay(500);
+    Serial.print(".");
+    attempts++;
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    wifiConnected = true;
+    Serial.print(" OK! IP: ");
+    Serial.println(WiFi.localIP());
+  } else {
+    wifiConnected = false;
+    Serial.println(" HIBA!");
+  }
+}
 
 float calculateHeatIndex(float tempC, float humidity) {
   float tempF = tempC * 9.0 / 5.0 + 32.0;
@@ -154,6 +205,28 @@ void readSensor() {
   currentHeatIndex = calculateHeatIndex(t, h);
   currentComfort = evaluateComfort(t, h, currentHeatIndex);
 
+  measurementCount++;
+  tempSum += t;
+  humSum += h;
+  hiSum += currentHeatIndex;
+
+  if (t < tempMin) tempMin = t;
+  if (t > tempMax) tempMax = t;
+  if (h < humMin) humMin = h;
+  if (h > humMax) humMax = h;
+  if (currentHeatIndex < hiMin) hiMin = currentHeatIndex;
+  if (currentHeatIndex > hiMax) hiMax = currentHeatIndex;
+
+  sensorLog[logIndex].temp = t;
+  sensorLog[logIndex].hum = h;
+  sensorLog[logIndex].heatIndex = currentHeatIndex;
+  sensorLog[logIndex].hour = clockHour;
+  sensorLog[logIndex].minute = clockMinute;
+  sensorLog[logIndex].second = clockSecond;
+
+  logIndex = (logIndex + 1) % MAX_LOG_ENTRIES;
+  if (logCount < MAX_LOG_ENTRIES) logCount++;
+
   checkAlerts();
 
   Serial.print("Meres: ");
@@ -163,6 +236,36 @@ void readSensor() {
   Serial.println(comfortZoneText(currentComfort));
 
   firstReading = false;
+}
+
+void sendToThingSpeak() {
+  if (WiFi.status() != WL_CONNECTED) {
+    connectWiFi();
+    if (!wifiConnected) return;
+  }
+
+  String url = String(THINGSPEAK_URL);
+  url += "?api_key=" + String(THINGSPEAK_API_KEY);
+  url += "&field1=" + String(currentTemp, 1);
+  url += "&field2=" + String(currentHum, 1);
+  url += "&field3=" + String(currentHeatIndex, 1);
+  url += "&field4=" + String((int)currentComfort);
+  url += "&field5=" + String(alertActive ? 1 : 0);
+
+  HTTPClient http;
+  http.begin(url);
+  int httpCode = http.GET();
+
+  if (httpCode > 0) {
+    thingSpeakSendCount++;
+    Serial.print("[ThingSpeak] OK #");
+    Serial.println(thingSpeakSendCount);
+  } else {
+    Serial.print("[ThingSpeak] HIBA: ");
+    Serial.println(httpCode);
+  }
+
+  http.end();
 }
 
 void updateClock() {
@@ -238,13 +341,41 @@ void displayDetailed() {
   display.display();
 }
 
+void displayStats() {
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0, 0); display.println("=== Statisztikak ===");
+
+  if (measurementCount > 0) {
+    display.setCursor(0, 12); display.print("Hom  min/max/atl:");
+    display.setCursor(0, 22);
+    display.print(tempMin, 1); display.print("/");
+    display.print(tempMax, 1); display.print("/");
+    display.print(tempSum / measurementCount, 1); display.print("C");
+
+    display.setCursor(0, 34); display.print("Par  min/max/atl:");
+    display.setCursor(0, 44);
+    display.print(humMin, 1); display.print("/");
+    display.print(humMax, 1); display.print("/");
+    display.print(humSum / measurementCount, 1); display.print("%");
+
+    display.setCursor(0, 56);
+    display.print("Meresek:"); display.print(measurementCount);
+    display.print(" DB:"); display.print(thingSpeakSendCount);
+  } else {
+    display.setCursor(0, 28); display.print("Nincs adat meg...");
+  }
+  display.display();
+}
+
 void displayHeatIndex() {
   display.clearDisplay();
   display.setTextSize(1);
   display.setTextColor(SSD1306_WHITE);
   display.setCursor(0, 0); display.println("=== Hoerzet Index ===");
 
-  if (!firstReading) {
+  if (measurementCount > 0) {
     display.setTextSize(2);
     display.setCursor(16, 14); display.print(currentHeatIndex, 1); display.print(" C");
     display.setTextSize(1);
@@ -258,11 +389,39 @@ void displayHeatIndex() {
     else                               display.print("Extrem veszelyes!");
 
     display.setCursor(0, 50);
-    display.print("Hom: "); display.print(currentTemp, 1); display.print("C");
+    display.print("HI min:"); display.print(hiMin, 1);
+    display.print(" max:"); display.print(hiMax, 1);
     display.setCursor(0, 58);
-    display.print("Par: "); display.print(currentHum, 1); display.print("%");
+    display.print("HI atlag: "); display.print(hiSum / measurementCount, 1); display.print(" C");
   } else {
     display.setCursor(0, 28); display.print("Varakozas...");
+  }
+  display.display();
+}
+
+void displayLog() {
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0, 0); display.println("=== Meresi naplo ===");
+
+  if (logCount == 0) {
+    display.setCursor(0, 28); display.print("Nincs bejegyzes...");
+  } else {
+    display.setCursor(0, 10); display.println("Ido   Hom  Par  HI");
+    display.drawLine(0, 18, 127, 18, SSD1306_WHITE);
+
+    int showCount = min(logCount, 5);
+    for (int i = 0; i < showCount; i++) {
+      int idx = (logIndex - showCount + i + MAX_LOG_ENTRIES) % MAX_LOG_ENTRIES;
+      char line[25];
+      sprintf(line, "%02d:%02d %4.1f %4.1f %4.1f",
+              sensorLog[idx].hour, sensorLog[idx].minute,
+              sensorLog[idx].temp, sensorLog[idx].hum,
+              sensorLog[idx].heatIndex);
+      display.setCursor(0, 20 + i * 9);
+      display.print(line);
+    }
   }
   display.display();
 }
@@ -275,14 +434,14 @@ void showSplashScreen() {
   display.setCursor(10, 20); display.println("Environment Monitor");
   display.drawLine(0, 32, 127, 32, SSD1306_WHITE);
   display.setCursor(10, 38); display.println("ESP32 + DHT22 + OLED");
-  display.setCursor(10, 50); display.println("v2.0");
+  display.setCursor(10, 50); display.println("v3.1");
   display.display();
   delay(2000);
 }
 
 void setup() {
   Serial.begin(115200);
-  Serial.println("IoT Smart Environment Monitor v2.0");
+  Serial.println("IoT Smart Environment Monitor v3.1");
 
   pinMode(BUZZER_PIN, OUTPUT);
   pinMode(LED_PIN, OUTPUT);
@@ -296,7 +455,10 @@ void setup() {
 
   dht.begin();
   showSplashScreen();
+  connectWiFi();
+
   readSensor();
+  if (!firstReading) sendToThingSpeak();
 }
 
 void loop() {
@@ -310,6 +472,7 @@ void loop() {
   if (now - lastSensorRead >= SENSOR_INTERVAL) {
     lastSensorRead = now;
     readSensor();
+    if (!firstReading) sendToThingSpeak();
   }
 
   checkButton();
@@ -317,6 +480,8 @@ void loop() {
   switch (displayMode) {
     case 0: displayClock();     break;
     case 1: displayDetailed();  break;
-    case 2: displayHeatIndex(); break;
+    case 2: displayStats();     break;
+    case 3: displayHeatIndex(); break;
+    case 4: displayLog();       break;
   }
 }

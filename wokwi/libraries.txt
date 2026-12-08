@@ -1,0 +1,9 @@
+# Szükséges könyvtárak az Arduino IDE-hez / Wokwi szimulátorhoz
+#
+# Wokwi-ban ezek automatikusan elérhetőek.
+# Arduino IDE-ben a Library Manager-ből kell telepíteni:
+#   Sketch → Include Library → Manage Libraries...
+
+Adafruit SSD1306        # OLED kijelző vezérlő
+Adafruit GFX Library    # Grafikus primitívek (szöveg, vonalak, stb.)
+DHT sensor library      # DHT22 szenzor olvasás
